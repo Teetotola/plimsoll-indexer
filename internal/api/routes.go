@@ -17,6 +17,8 @@ type route struct {
 	// document is generated.
 	Doc    string
 	Handle func(*Server, http.ResponseWriter, *http.Request)
+	// Premium routes require X-Api-Key when API_KEY_AUTH_ENABLED is set.
+	Premium bool
 	// ServedBy names the registered route whose handler also answers this one.
 	// Such an entry is documented but not registered itself.
 	ServedBy string
@@ -426,6 +428,7 @@ responses:
 			Method:  "POST",
 			Pattern: "/v1/assets/batch",
 			Handle:  (*Server).batchAssets,
+			Premium: true,
 			Doc: `
 summary: Get several assets in one request
 description: >
@@ -433,6 +436,8 @@ description: >
   request order. Addresses that are not listed are returned in not_listed
   instead of failing the request, and repeated addresses are answered once.
 operationId: batchGetAssets
+security:
+  - ApiKeyAuth: []
 parameters:
   - name: min_tier
     in: query
@@ -475,15 +480,20 @@ responses:
     content:
       application/json:
         schema:
-          $ref: '#/components/schemas/ErrorResponse'`,
+          $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'`,
 		},
 		{
 			Method:  "POST",
 			Pattern: "/v1/assets/batch-covered",
 			Handle:  (*Server).batchCoverage,
+			Premium: true,
 			Doc: `
 summary: Get coverage status for multiple assets
 operationId: batchAssetCoverage
+security:
+  - ApiKeyAuth: []
 requestBody:
   required: true
   content:
@@ -521,7 +531,9 @@ responses:
     content:
       application/json:
         schema:
-          $ref: '#/components/schemas/ErrorResponse'`,
+          $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'`,
 		},
 		{
 			Method:  "GET",
@@ -695,9 +707,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/reports/export.csv",
 			Handle:  (*Server).reportExport,
+			Premium: true,
 			Doc: `
 summary: Export complete reserve report history for an asset
 operationId: exportReportHistory
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
   - name: from
@@ -735,6 +750,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     description: Asset not found
     content:
@@ -1049,6 +1066,7 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/tier-breakdown",
 			Handle:  (*Server).tierBreakdown,
+			Premium: true,
 			Doc: `
 summary: Get each reporter's contribution to each tier of an asset's reserve evidence
 description: >
@@ -1061,6 +1079,8 @@ description: >
   address; revoked reporters are included with registered false. diversity is
   the asset's concentration metric, recomputed with every report.
 operationId: getTierBreakdown
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
   - $ref: '#/components/parameters/MinTier'
@@ -1073,6 +1093,8 @@ responses:
           $ref: '#/components/schemas/TierBreakdown'
   '400':
     $ref: '#/components/responses/InvalidRequest'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     $ref: '#/components/responses/AssetNotFound'`,
 		},
@@ -1080,6 +1102,7 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/credibility-weights",
 			Handle:  (*Server).credibilityWeights,
+			Premium: true,
 			Doc: `
 summary: Get each reporter's share of the stake behind an asset's reports
 description: >
@@ -1090,6 +1113,8 @@ description: >
   left out of total_stake. Informational: the contract's coverage figure is not
   weighted by stake.
 operationId: getCredibilityWeights
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
   - $ref: '#/components/parameters/MinTier'
@@ -1102,6 +1127,8 @@ responses:
           $ref: '#/components/schemas/CredibilityWeights'
   '400':
     $ref: '#/components/responses/InvalidRequest'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     $ref: '#/components/responses/AssetNotFound'`,
 		},
@@ -1109,9 +1136,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/vault",
 			Handle:  (*Server).getAssetVault,
+			Premium: true,
 			Doc: `
 summary: Get indexed vault metadata for an asset
 operationId: getAssetVault
+security:
+  - ApiKeyAuth: []
 parameters:
   - $ref: '#/components/parameters/SAC'
 responses:
@@ -1127,6 +1157,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     description: No vault indexed for the asset
     content:
@@ -1138,9 +1170,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/assets/{sac}/audit",
 			Handle:  (*Server).auditHistory,
+			Premium: true,
 			Doc: `
 summary: Get the coverage audit trail for an asset
 operationId: getAssetAudit
+security:
+  - ApiKeyAuth: []
 description: >-
   Returns indexed asset listing, supply-posted, and report-posted events
   ordered by ledger and event ID ascending. Retractions, disputes,
@@ -1184,6 +1219,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/ErrorResponse'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '404':
     description: Asset not found
     content:
@@ -1415,12 +1452,15 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/stats",
 			Handle:  (*Server).stats,
+			Premium: true,
 			Doc: `
 summary: Aggregate indexer statistics
 description: >-
   Counts across the indexed set. The response is cached in memory for up
   to 60 seconds, so values may lag the database by that much.
 operationId: getStats
+security:
+  - ApiKeyAuth: []
 responses:
   '200':
     description: Aggregate statistics
@@ -1428,6 +1468,8 @@ responses:
       application/json:
         schema:
           $ref: '#/components/schemas/Stats'
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '500':
     description: Statistics could not be read
     content:
@@ -1687,9 +1729,12 @@ responses:
 			Method:  "GET",
 			Pattern: "/v1/events",
 			Handle:  (*Server).events,
+			Premium: true,
 			Doc: `
 summary: Stream ingested contract events as server-sent events
 operationId: streamEvents
+security:
+  - ApiKeyAuth: []
 description: |
   Emits asset_listed, supply_posted and reserve_posted frames as
   they commit during ingestion, so a client does not have to poll. Each
@@ -1715,6 +1760,8 @@ responses:
       text/event-stream:
         schema:
           type: string
+  '401':
+    $ref: '#/components/responses/APIKeyUnauthorized'
   '503':
     description: Streaming is not configured, or the subscriber cap is reached
     content:

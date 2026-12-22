@@ -121,11 +121,22 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 		log.Info("secrets loaded", "provider", cfg.SecretsProvider)
 	}
 
-	db, err := store.OpenWithPassword(ctx, cfg.DatabaseURL, cfg.DatabasePassword)
+	db, err := store.OpenWithOptions(ctx, cfg.DatabaseURL, cfg.DatabasePassword, store.OpenOptions{
+		MaxConns:        cfg.DatabasePoolMaxConns,
+		MaxConnIdleTime: cfg.DatabasePoolMaxConnIdleTime,
+		SkipMigrations:  !cfg.DatabaseAutoMigrate,
+	})
 	if err != nil {
 		return err
 	}
 	defer db.Close()
+	if cfg.DatabaseAutoMigrate {
+		log.Info("database migrations applied",
+			"pool_max_conns", cfg.DatabasePoolMaxConns,
+			"pool_idle_timeout", cfg.DatabasePoolMaxConnIdleTime.String())
+	} else {
+		log.Warn("automatic database migrations disabled (DATABASE_AUTO_MIGRATE=false)")
+	}
 
 	// Ingestion publishes into this hub, and /v1/events streams from it. It is
 	// in-process: one instance fans out to its own clients, and a reconnecting
@@ -434,6 +445,8 @@ func run(cfg config.Config, build buildinfo.Info, loggers *componentLoggers) err
 		WebhookAdminToken:    cfg.WebhookAdminToken,
 		WebhookAPIKeys:       cfg.WebhookAPIKeys,
 		WebhookCodec:         webhookCodec,
+		APIKeyAuthEnabled:    cfg.APIKeyAuthEnabled,
+		APIKeyValidator:      db,
 		CoverageWebhooks:     db,
 		WebhookSigningSecret: cfg.WebhookSigningSecret,
 		ReporterSuspensions:  db,
