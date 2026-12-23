@@ -21,8 +21,11 @@ One Go binary with five jobs and an HTTP API:
 | **Event ingester** | Reads `asset_listed`, `supply_posted`, `reserve_posted`, `reporter_set`, `reporter_metadata_updated` and `reporter_revoked` from Soroban RPC into Postgres, keeping history past RPC's ~7-day retention. |
 | **Reporter watcher** | Reads `reporter_set` and `reporter_revoked` from the registry contract on its own cursor every `REPORTER_INTERVAL` (5s, about one ledger), so a new registration appears at `/v1/reporters` immediately instead of waiting for the next ingest or reconcile pass. |
 | **State reconciler** | Reads each listed asset's `get_supply` and `get_report` back from the coverage ledger and reporter profile data from the reporter registry, storing anything newer than ingestion has. RPC serves only about seven days of events, so a longer ingestion gap cannot be repaired from events; the contracts always hold the latest figure. Recovered rows are marked `"source": "chain"` and carry no `tx_hash`. Reading is simulation, so it needs no key and runs even on an instance that cannot sign. |
+| **Storage compression** | Supply snapshots store exact signed deltas with a full checkpoint every 100 snapshots; store/API reads reconstruct the original integer amounts. Raw events retain every event ID and metadata while consecutive identical XDR payloads share one stored payload, preserving replay behavior. |
 | **stellar.toml sync** | Resolves each issuer's `home_domain`, reads its SEP-1 `stellar.toml`, and stores the matching `[[CURRENCIES]]` entry, including `attestation_of_reserve`. Successful fetches are SHA-256 tracked per issuer; changes are logged and can be delivered to registered webhooks. The linked attestation document is downloaded under the same size, time and SSRF limits as reserve documents, hashed, and kept as version history; the asset response exposes `toml.attestation_hash`, `toml.attestation_first_seen_at` and `toml.attestation_changed_at`. |
 | **Coverage alerts** | Posts a signed alert to each registered integrator URL when an asset's coverage falls below the registration's `min_bps`, selecting reports of at least `min_tier`. One alert per crossing, re-armed when coverage recovers; failed deliveries are retried with exponential backoff, at most 5 attempts in total. |
+| **Supply anomaly detection** | Logs and optionally sends Slack/Discord and registered-webhook alerts when a new supply snapshot drops by more than `SUPPLY_DROP_THRESHOLD` (default 10%). The percentage comparison uses exact integer arithmetic. |
+| **Coverage gap monitor** | Checks the latest reserve report against the current ledger and alerts once per gap crossing when an asset has gone `COVERAGE_GAP_LEDGERS` ledgers without a live report (default 100). Slack and Discord receive alerts when configured; gaps are always logged. |
 | **Event ingester** | Reads `asset_listed`, `supply_posted`, `reserve_posted`, `reporter_set` and `reporter_revoked` from Soroban RPC into Postgres, keeping history past RPC's ~7-day retention. |
 | **State reconciler** | Reads each listed asset's `get_supply` and `get_report` back from the coverage ledger and stores anything newer than ingestion has. RPC serves only about seven days of events, so a longer ingestion gap cannot be repaired from events; the contracts always hold the latest figure. Recovered rows are marked `"source": "chain"` and carry no `tx_hash`. Reading is simulation, so it needs no key and runs even on an instance that cannot sign. |
 | **stellar.toml sync** | Resolves each issuer's `home_domain`, reads its SEP-1 `stellar.toml`, and stores the matching `[[CURRENCIES]]` entry, including `attestation_of_reserve`. |
@@ -193,13 +196,19 @@ progress logs to estimate the full range.
 | `GET /v1/assets/{sac}/coverage?from=&to=&interval=1h&min_tier=1` | Coverage time series. Each point uses the latest supply snapshot and the best report posted at or before it, selected and rounded by the same rules as `coverage()` on-chain. `from` and `to` are RFC 3339 timestamps (default: the last 24 hours); `interval` runs from `5m` to `7d`; a request returns at most 1,000 points. |
 | `GET /v1/assets/{sac}/credibility-weights?min_tier=1` | Each registered reporter behind the asset's reserve reports, with the stake the registry tracks for them and their share of the total in basis points. `stake` and `weight_bps` are `null` when the stake is not known, for example on a registry deployed before stakes existed. Informational: `coverage()` is not weighted by stake |
 | `GET /v1/assets/{sac}/tier-breakdown?min_tier=1` | Each reporter's contribution to each tier of the asset's reserve evidence: report count and latest report per tier, whether it is the tier's latest, and which report `coverage()` selects at `min_tier`. All three tiers are listed, strongest first. `diversity` is the asset's concentration metric — distinct reporters and tiers, the Herfindahl–Hirschman index of report counts (`hhi_bps`) and the top reporter's share — recomputed in the same transaction as every new report; `null` without reports |
+| `GET /v1/assets/{sac}/reporters/diversity` | The asset's reporter concentration metrics directly: distinct reporters and tiers, report count, `hhi_bps`, `top_reporter`, `top_reporter_bps`, and when the figures were computed. A listed asset with no reports returns zero counts and figures; an unknown asset returns `404` |
 | `GET /v1/disputes?status=open&sac=&reporter=&disputer=&limit=100&offset=0` | Disputes across all assets, newest first, each with its `sac`. Filters combine; `next_offset` is present while another page exists |
 | `GET /v1/reporters?tier=auditor_signed&active=true&sort=score&order=desc&limit=100&offset=0` | Every registered reporter, active or revoked unless `active` is given, with the strongest reserve-report tier they have posted, their asset and report counts, and the registry's nullable `reputation_score` and `expires_at`. Sorts by `name`, `address`, `tier`, `score`, `expiry` or `updated_at`; pages with `next_offset`. |
 | `GET /v1/reporters?include_deleted=true` | Registered reporters. De-registered reporters are soft-deleted and left out unless `include_deleted=true`, which also reports their `deleted_at` |
+| `GET /v1/reporters/banned?limit=100&offset=0` | Permanently banned reporter addresses, newest ban first, with `X-Total-Count` and `next_offset`. Empty until the contracts emit a ban event. |
+| `GET /v1/reporters/{address}/delegation?limit=100` | Delegation relationships of an account or contract address: the `delegate` it appointed to post for it (or `null`), the `delegators` that currently delegate to it, and its appointment `history`, newest first. |
+| `GET /v1/admin/materialized-views` | Materialized views with size, whether they can be refreshed concurrently, and the last manual rebuild (admin token required) |
+| `POST /v1/admin/materialized-views/{name}/refresh?concurrently=true` | Rebuild a materialized view now, e.g. `latest_coverage` after a manual data fix (admin token required). `409` if a rebuild of that view is already running. |
 | `GET /v1/reporters/{address}/stake-lock` | Whether open disputes hold the reporter's stake (`locked`), the first ledger at which none of them does (`unlock_ledger`, `null` when not locked) and the disputes themselves, as indexed up to `as_of_ledger`. `404` for an unknown reporter |
 | `GET /v1/assets/{sac}/proof?min_tier=1` | The merkle root of reserve evidence (`proof_hash`) on the asset's most recent report that carries one, with that report. `404 proof_not_found` when there is none, which is every asset until the contracts accept a proof |
 | `GET /v1/issuers?limit=50&covered=true&cursor=<opaque>` | Issuers derived from the listed assets, most assets first, each with its assets and their live coverage. `covered=true` keeps only issuers whose assets all carry a live figure at 100% or more (default limit 50, maximum 200). |
 | `GET /v1/admin/time-locked-actions?status=pending&contract=&limit=100` | Admin actions waiting out a ledger delay: today, contract upgrades proposed on the coverage ledger or the reporter registry, from their `upgrade_proposed`, `upgrade_executed` and `upgrade_cancelled` events. Pending by default (`status=executed`, `cancelled`, `superseded` or `all` for the rest), soonest first, with `ready` and `ledgers_remaining` against the latest scanned ledger. Read-only and public: every field is on chain |
+| `GET /v1/governance/votes?limit=100` | Active on-chain upgrade proposals, represented as governance votes. Pending proposals are soonest executable first, with `ready` and `ledgers_remaining` against the latest scanned ledger. Read-only and public |
 | `POST /v1/admin/reporter/{address}/suspend` | Temporarily annotate an active reporter as suspended in this indexer (admin token required); supply `suspended_until` as a future RFC3339 timestamp. This does not revoke the reporter on chain or change contract-derived coverage. |
 | `GET /v1/contracts/{contract}/versions` | The code a Plimsoll contract has run, oldest first: one epoch per `upgrade_executed` event, plus the live code read from the contract instance, each with its wasm hash and the contract's `version()` where it exports one. Every stored event carries the wasm hash and version of the epoch it falls in, or `null` when it predates every epoch the indexer knows |
 | `GET /v1/changelog` | Breaking API changes per released version, newest first |
@@ -274,6 +283,22 @@ when no endpoint is configured and does not require `METRICS_ENABLED`.
 `/v1/assets/{sac}`, `/v1/network` and `/v1/breakdowns/{hash}` return an `ETag`;
 send it back as `If-None-Match` and the API answers `304 Not Modified` with no
 body while the representation is unchanged.
+
+### Rate limiting
+
+The HTTP API limits requests per client IP and per API key. Limits are
+configured with `RATE_LIMIT_ENABLED` (default `true`), `RATE_LIMIT_PER_IP`
+(default `120`), `RATE_LIMIT_PER_KEY` (default `600`) and `RATE_LIMIT_WINDOW`
+(default `1m`). A limit of `0` disables that bucket. Requests with `X-Api-Key`
+(or `Authorization: Bearer <key>`) use an independent per-key quota; requests
+without a key use the per-IP quota. The per-IP bucket uses the client address
+from `X-Forwarded-For` / `X-Real-IP` when present, otherwise the socket address.
+The counters live in the process, so separate indexer instances keep separate
+quotas.
+
+Every response carries `RateLimit-Limit`, `RateLimit-Remaining`,
+`RateLimit-Reset` and `X-RateLimit-*` headers. Requests over a limit get `429`
+with `Retry-After` and `{"code":"rate_limited","message":"rate limit exceeded"}`.
 ### OpenAPI spec
 
 [internal/api/openapi.yaml](internal/api/openapi.yaml) is generated, not
